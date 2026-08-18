@@ -1,0 +1,71 @@
+name: CI — Build & Validate
+
+on:
+  push:
+    branches: ["main", "master", "develop"]
+  pull_request:
+    branches: ["main", "master"]
+
+jobs:
+  build-and-validate:
+    name: Docker Build + Manifest Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      # ── 1. Checkout ─────────────────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── 2. Set up Docker Buildx ─────────────────────────────────────────
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ── 3. Build Docker image ───────────────────────────────────────────
+      - name: Build Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: mcp-k8s-context-server
+          file: mcp-k8s-context-server/Dockerfile
+          push: false
+          tags: mcp-k8s-server:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ── 4. Install kubeconform ──────────────────────────────────────────
+      - name: Install kubeconform
+        run: |
+          KUBECONFORM_VERSION="0.6.4"
+          curl -sL \
+            "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar xz -C /usr/local/bin kubeconform
+          kubeconform --version
+
+      # ── 5. Validate K8s manifests ───────────────────────────────────────
+      - name: Validate Kubernetes manifests with kubeconform
+        run: |
+          kubeconform \
+            -strict \
+            -summary \
+            -kubernetes-version 1.29.0 \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            mcp-k8s-context-server/k8s/*.yaml
+
+      # ── 6. Lint Python (optional but cheap) ────────────────────────────
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python linting tools
+        run: pip install --quiet ruff
+
+      - name: Lint with ruff
+        run: ruff check mcp-k8s-context-server/k8s_mcp_server.py --select=E,W,F
+
+      # ── 7. Summary ──────────────────────────────────────────────────────
+      - name: Print success summary
+        run: |
+          echo "✅ Docker image built successfully"
+          echo "✅ All K8s manifests valid against Kubernetes 1.29 schema"
+          echo "✅ Python linting passed"

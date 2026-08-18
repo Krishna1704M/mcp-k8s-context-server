@@ -1,0 +1,111 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# deployment.yaml
+# Runs the MCP K8s Context Server as a Kubernetes Deployment.
+#
+# Key design choices:
+#   • Uses mcp-server-sa ServiceAccount (bound to read-only ClusterRole)
+#   • automountServiceAccountToken: true  → in-cluster auth for k8s-python client
+#   • Non-root security context (matches Dockerfile USER 1001)
+#   • Resource limits protect against runaway memory/CPU usage
+#   • SQLite volume (emptyDir for dev; replace with PVC for persistence)
+# ──────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-k8s-server
+  namespace: mcp-system
+  labels:
+    app: mcp-k8s-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-k8s-server
+  template:
+    metadata:
+      labels:
+        app: mcp-k8s-server
+    spec:
+      serviceAccountName: mcp-server-sa
+      automountServiceAccountToken: true
+
+      # ── Security context ─────────────────────────────────────────────────
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+
+      containers:
+        - name: mcp-server
+          image: mcp-k8s-server:latest
+          # Use IfNotPresent so minikube's locally-loaded image is preferred
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 8000
+              name: mcp
+
+          env:
+            - name: MCP_DB_PATH
+              value: /data/mcp_analytics.db
+
+          # ── Resource limits ───────────────────────────────────────────────
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+          # ── Liveness / readiness probes ───────────────────────────────────
+          # The FastMCP server binds on port 8000; a simple TCP check suffices.
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 30
+
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+
+          # ── Volume mounts ─────────────────────────────────────────────────
+          volumeMounts:
+            - name: analytics-data
+              mountPath: /data
+
+          # ── Container security ────────────────────────────────────────────
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false   # SQLite needs write access to /data
+            capabilities:
+              drop: ["ALL"]
+
+      volumes:
+        # emptyDir is ephemeral — replace with a PersistentVolumeClaim in
+        # production to retain the SQLite analytics database across Pod restarts.
+        - name: analytics-data
+          emptyDir: {}
+
+      restartPolicy: Always
+---
+# ── Service (optional, but useful for port-forwarding / internal access) ──────
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-k8s-server
+  namespace: mcp-system
+  labels:
+    app: mcp-k8s-server
+spec:
+  selector:
+    app: mcp-k8s-server
+  ports:
+    - name: mcp
+      port: 8000
+      targetPort: 8000
+  type: ClusterIP

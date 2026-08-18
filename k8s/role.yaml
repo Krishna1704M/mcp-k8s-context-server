@@ -1,0 +1,56 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# role.yaml
+# Least-privilege RBAC Role for the MCP K8s Context Server.
+#
+# SECURITY RATIONALE
+# ──────────────────
+# The MCP server is a READ-ONLY observability tool.  It must NEVER be able to
+# modify cluster state.  Therefore this Role grants only:
+#
+#   get, list, watch   ← read verbs that cannot alter any resource
+#
+# on the specific resources the server legitimately needs:
+#   • pods            — list_pods / get_pod_status / analyze_pod_health
+#   • pods/log        — get_pod_logs / analyze_pod_health
+#   • deployments     — get_deployment_manifest / get_resource_trends
+#
+# Verbs deliberately NOT granted:
+#   create, update, patch, delete, deletecollection
+#   ↑ Any attempt to invoke these will be denied by the API server with 403
+#     Forbidden — this is the proof that RBAC scoping works in practice.
+#
+# Scope: ClusterRole (so the server can query any namespace).
+# ──────────────────────────────────────────────────────────────────────────────
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mcp-server-reader
+  labels:
+    app: mcp-k8s-server
+rules:
+  # Core API group: pods and pod logs
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+    verbs:
+      - get
+      - list
+      - watch
+
+  # Apps API group: deployments
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+    verbs:
+      - get
+      - list
+      - watch
+
+  # Metrics API (metrics-server): pod metrics for get_resource_trends
+  - apiGroups: ["metrics.k8s.io"]
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
